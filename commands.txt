@@ -1,0 +1,27 @@
+#!/bin/bash
+# From the package root AFTER setup: bash commands.txt
+set -euo pipefail
+unset HF_TOKEN HUGGING_FACE_HUB_TOKEN WANDB_API_KEY
+export WORK="${WORK:-$PWD/work}"
+[[ -f "$WORK/runs/flux_default/plan.json" && -f "$WORK/.ready" ]] || { echo 'Run setup_env.sh --download first'; exit 1; }
+submit() {
+    local id
+    id=$(sbatch --parsable --kill-on-invalid-dep=yes "$@")
+    id=${id%%;*}
+    [[ $id =~ ^[0-9]+$ ]] || return 1
+    echo "$id $*" >&2
+    echo "$id"
+}
+pairs=$(submit --job-name=FR-pairs --array=0-7 run_all.sh pairs)
+fr=$(submit --job-name=FR-train --nodes=1 --ntasks=1 --gpus=h100:4 --mem=256G --dependency=afterok:$pairs run_all.sh train flowratio)
+pn=$(submit --job-name=PN-train --dependency=afterok:$pairs run_all.sh train pnapo)
+dp=$(submit --job-name=DP-train --dependency=afterok:$pairs run_all.sh train dpo)
+sf=$(submit --job-name=SF-train --dependency=afterok:$pairs run_all.sh train sft)
+base=$(submit --job-name=FLUX-base --array=0-7%1 --dependency=afterok:$pairs run_all.sh eval base)
+others=$(submit --job-name=FR-baselines --array=0-23%4 --dependency=afterok:$pn:$dp:$sf:$base run_all.sh baselines)
+last=$(submit --job-name=FR-eval --array=0-7 --dependency=afterok:$fr:$others run_all.sh eval flowratio)
+if [[ -n ${CPU_PARTITION:-} ]]; then
+    submit --job-name=FR-report --dependency=afterok:$last --partition="$CPU_PARTITION" report.sh
+else
+    submit --job-name=FR-report --dependency=afterok:$last --time=01:00:00 run_all.sh report
+fi
