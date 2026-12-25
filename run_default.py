@@ -210,6 +210,13 @@ def check_assets(spec, need_eval, download=False):
     print(f"Offline {spec['label']} ready at {path}", flush=True)
 
 
+def flow_gpus():
+    value = os.environ.get("FLOW_GPUS", "2")
+    if value not in ("2", "4"):
+        raise ValueError("FLOW_GPUS must be 2 or 4")
+    return int(value)
+
+
 def launch(script, args, check=True):
     env = dict(os.environ, HF_HUB_OFFLINE="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1")
     env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -217,7 +224,7 @@ def launch(script, args, check=True):
         env.pop(name, None)
     launcher = []
     if script == "train.py" and "v033" in args:
-        launcher = ["-m", "torch.distributed.run", "--standalone", "--nproc-per-node=2"]
+        launcher = ["-m", "torch.distributed.run", "--standalone", f"--nproc-per-node={flow_gpus()}"]
     return subprocess.run([sys.executable, "-u", *launcher, str(Path(__file__).with_name(script)), *args],
                           check=check, env=env).returncode
 
@@ -257,7 +264,15 @@ def train_method(out, config, method):
     flag = FLAGS[method]
     adapter = folder / flag
     receipt = folder / "completed.json"
-    args = config["train"][method]
+    # Preserve the shared plan created by the original pair-generation jobs.
+    args = list(config["train"][method])
+    if method == "flowratio":
+        world = flow_gpus()
+        meta_path = folder / "args.json"
+        if meta_path.exists() and read_json(meta_path)["world"] != world:
+            raise ValueError("Resume with the original FLOW_GPUS or use a new WORK")
+        args[args.index("--grad_accum") + 1] = str(4 // world)
+        print(f"FlowRatio: {world} ranks x 2 pairs x {4 // world} accumulation", flush=True)
     if not receipt.exists():
         run_training(folder, args)
     meta = read_json(folder / "args.json")

@@ -37,7 +37,11 @@ esac
 echo "$(date -Is) $(hostname) $WORK ${args[*]}"
 if [[ $task != report ]]; then
   export EXPECTED_GPUS=1
-  if [[ $task == train && $method == flowratio ]]; then export EXPECTED_GPUS=2; fi
+  if [[ $task == train && $method == flowratio ]]; then
+    export FLOW_GPUS=${FLOW_GPUS:-2}
+    [[ $FLOW_GPUS == 2 || $FLOW_GPUS == 4 ]] || exit 2
+    export EXPECTED_GPUS="$FLOW_GPUS"
+  fi
   python -c 'import os,torch; assert torch.cuda.device_count()==int(os.environ["EXPECTED_GPUS"]) and torch.cuda.is_bf16_supported(), "Unexpected count or missing BF16 GPU"; print(torch.cuda.get_device_name())'
 fi
 export FLOW_PYTHON="$CONDA_PREFIX/bin/python"

@@ -9,6 +9,7 @@ Generation and evaluation use 1024 px, 50 steps, BF16, distilled guidance 3.5.
 | Method | Pairs/GPU | Accumulation | Activation checkpointing |
 |---|---:|---:|---|
 | FlowRatio (2 ranks) | 2 | 2 | On |
+| FlowRatio (4 ranks) | 2 | 1 | On |
 | PNAPO, DPO | 2 | 4 | On |
 | SFT | 1 | 8 | Off; retry once with it on if OOM |
 
@@ -88,13 +89,16 @@ tail -F "$WORK/runs/flux_default/train/flowratio/log.jsonl"
 ```
 
 Select h100 or h200 independently for single-GPU jobs (GPU_TYPE) and
-the two-GPU FlowRatio job (FLOW_GPU_TYPE, defaults to GPU_TYPE). Both default
+the single-node FlowRatio job (FLOW_GPU_TYPE, defaults to GPU_TYPE). Both default
 to H100. These are requests, not automatic hardware failover. Pair and eval
 arrays use one GPU per task. Each baseline trains on one GPU; FlowRatio uses
-two GPUs on one node and two accumulation rounds. The last six pairs are
-weighted by actual sample count. Use a fresh WORK, never a four-rank checkpoint.
-Retry FlowRatio only after the previous job stops:
-`sbatch --nodes=1 --ntasks=1 --gpus=h100:2 --mem=256G run_all.sh train flowratio`.
+2 GPUs by default. For a **new graph** use `FLOW_GPUS=4 bash commands.txt`.
+Both sizes use two pairs per GPU and effective batch 8 (last six weighted
+by actual count). The shared plan remains a two-rank template; train/flowratio/args.json
+records actual settings. Resume only with the original rank count after the
+previous job stops, e.g. for four H100s:
+`FLOW_GPUS=4 sbatch --nodes=1 --ntasks=1 --gpus=h100:4 --mem=256G run_all.sh train flowratio`.
+For a live queue see [Switching pending training](SWITCH.md).
 Each GPU has 8 CPU cores. The report is CPU-only code; export `CPU_PARTITION` if the
 site has a CPU partition accepting the configured QoS, otherwise its job uses a
 standard H100 allocation for compatibility.
@@ -111,5 +115,5 @@ downstream tasks with the new job IDs. Alternatively, after all old jobs have
 stopped, submit the full graph again to reuse verified work. Do not submit
 duplicate graphs against the same WORK concurrently.
 
-The two-rank path needs a real H100/NCCL pilot before estimating throughput.
+Throughput estimation needs a real H100/NCCL pilot.
 Run `python -m pytest -q tests/test_four.py` to test checkpoint restoration on CPU.
