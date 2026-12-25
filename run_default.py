@@ -145,7 +145,7 @@ def plan(name, out, prompts, tests):
         jobs[method] = [*common(spec), "--data", str(out / "pairs" / "shard_*"), "--out", str(folder),
                         "--methods", flag, "--finetune", "lora", "--rank", "32", "--lora_alpha", "32",
                         "--beta", str(spec["beta"]), "--lr", peak, "--min_lr", floor, "--warmup", str(spec["warmup"]),
-                        "--batch_pairs", str(batch), "--grad_accum", str(1 if method == "flowratio" else spec["effective_batch"] // batch),
+                        "--batch_pairs", str(batch), "--grad_accum", str(2 if method == "flowratio" else spec["effective_batch"] // batch),
                         "--max_epochs", str(EPOCHS), "--dr_scale", "100", "--t_mode", "uniform", *extra,
                         "--val_permille", str(HOLDOUT), "--val_pairs", "32", "--val_batch_pairs", "1",
                         "--val_every", str(end), "--save_each_epoch", "--resume",
@@ -217,7 +217,7 @@ def launch(script, args, check=True):
         env.pop(name, None)
     launcher = []
     if script == "train.py" and "v033" in args:
-        launcher = ["-m", "torch.distributed.run", "--standalone", "--nproc-per-node=4"]
+        launcher = ["-m", "torch.distributed.run", "--standalone", "--nproc-per-node=2"]
     return subprocess.run([sys.executable, "-u", *launcher, str(Path(__file__).with_name(script)), *args],
                           check=check, env=env).returncode
 

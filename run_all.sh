@@ -15,7 +15,7 @@ module load Anaconda3
 eval "$(conda shell.bash hook)"
 conda activate "${ENV_NAME:-flowratio_h100}"
 set -u
-export PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1 WANDB_MODE=disabled
+export PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1 WANDB_MODE="${WANDB_MODE:-online}"
 export WORK="${WORK:-$PWD/work}"
 export HF_HOME="$WORK/huggingface" HF_HUB_CACHE="$WORK/huggingface/hub" TORCH_HOME="$WORK/torch"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1
@@ -29,7 +29,7 @@ case "$task" in
   eval) args=(--task "${method:?method required}" --phase eval --shard "${idx:?array required}");;
   baselines)
     names=(pnapo dpo sft)
-    : "${idx:?use --array=0-23%4}"
+    : "${idx:?use --array=0-23%6}"
     args=(--task "${names[idx/8]}" --phase eval --shard "$((idx%8))");;
   report) args=(--task report);;
   *) exit 2;;
@@ -37,7 +37,8 @@ esac
 echo "$(date -Is) $(hostname) $WORK ${args[*]}"
 if [[ $task != report ]]; then
   export EXPECTED_GPUS=1
-  if [[ $task == train && $method == flowratio ]]; then export EXPECTED_GPUS=4; fi
+  if [[ $task == train && $method == flowratio ]]; then export EXPECTED_GPUS=2; fi
   python -c 'import os,torch; assert torch.cuda.device_count()==int(os.environ["EXPECTED_GPUS"]) and torch.cuda.is_bf16_supported(), "Unexpected count or missing BF16 GPU"; print(torch.cuda.get_device_name())'
 fi
-exec python -u run_default.py --model flux --runs "$WORK/runs" "${args[@]}"
+export FLOW_PYTHON="$CONDA_PREFIX/bin/python"
+exec "$CONDA_PREFIX/monitor/bin/python" -u monitor.py --model flux --runs "$WORK/runs" "${args[@]}"

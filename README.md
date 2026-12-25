@@ -8,7 +8,7 @@ Generation and evaluation use 1024 px, 50 steps, BF16, distilled guidance 3.5.
 
 | Method | Pairs/GPU | Accumulation | Activation checkpointing |
 |---|---:|---:|---|
-| FlowRatio (4 ranks) | 2 | 1 | On |
+| FlowRatio (2 ranks) | 2 | 2 | On |
 | PNAPO, DPO | 2 | 4 | On |
 | SFT | 1 | 8 | Off; retry once with it on if OOM |
 
@@ -22,10 +22,10 @@ image batch 4, eval image batch 2, and scorer batch 16.
 Send the archive as-is, or copy it via SSH and extract on the server:
 
 ```bash
-scp FlowRatio_4GPU_train.zip USER@LOGIN:~/
+scp FlowRatio_Slurm.zip USER@LOGIN:~/
 # On the login node:
 cd /path/to/your/project
-unzip ~/FlowRatio_4GPU_train.zip
+unzip ~/FlowRatio_Slurm.zip
 cd FlowRatio_H100x8
 ```
 
@@ -47,40 +47,54 @@ git push -u origin main
 Use a persistent shared filesystem accessible at the same absolute path on all
 compute nodes; budget roughly 350 GB or more and verify your quota. The env
 defaults to `flowratio_h100` (Python 3.11, PyTorch 2.6.0 + CUDA 12.4,
-Diffusers 0.35.2). Internet is needed only to install and fetch assets.
+Diffusers 0.35.2). Live W&B logging also requires Internet access.
 
 ```bash
 export WORK=/path/to/shared/flowratio-h100x8-work
 bash setup_env.sh
-bash setup_env.sh --download
 ```
 
-At the hidden prompt, paste the Hugging Face read token already authorized for
-FLUX.1-dev. The script passes it only to the download process; no login token is
-written to disk or included in a Slurm job. Do not paste it into a shell command,
-commit it, or send it with the archive. If another person runs the job, pre-stage
-authorized weights rather than forwarding your personal token.
-If the exact FLUX snapshot and scorer assets are already in the shared cache,
-run `bash setup_env.sh --verify` instead. GPU tasks load from the offline cache.
-W&B is disabled; all logs are local to the server, so no API key is required.
+## Credentials and W&B
+
+Before download, put the two-line credentials file OUTSIDE the checkout, on a
+private shared path readable only by the job owner. Do not commit it or pass
+keys as command arguments. Example (replace the source path):
+
+```bash
+mkdir -p ~/.config/flowratio
+install -m 600 /private/path/keys.env ~/.config/flowratio/keys.env
+bash setup_env.sh --download
+export WANDB_PROJECT=flowratio-flux
+export FLOW_GROUP=experiment-01
+```
+
+The file contains HF_TOKEN and WANDB_API_KEY, one NAME=value per line, no quotes.
+HF is used only for the initial download; use --verify for a populated cache.
+The monitor runs in an isolated environment to avoid a protobuf conflict.
+Each Slurm job gets a W&B run. Training logs include rank-zero metrics, ETA,
+checkpoint events and GPU telemetry. The report job logs aggregate scores.
+Compute nodes need outbound access to W&B for live monitoring. For disconnected
+nodes export WANDB_MODE=offline before submission. Sync from the login node
+after activating the conda environment and logging into W&B:
+`"$CONDA_PREFIX/monitor/bin/wandb" sync "$WORK"/runs/flux_default/wandb/offline-run-*`.
+Local Slurm logs remain available.
 
 ## Submit and monitor
 
 ```bash
-bash commands.txt
+GPU_TYPE=h100 FLOW_GPU_TYPE=h200 bash commands.txt
 squeue --me
 tail -F "$WORK/runs/flux_default/train/flowratio/log.jsonl"
 ```
 
-Eight one-GPU generation shards precede training. FlowRatio uses a single
-four-H100 node (one Slurm task, four torchrun ranks, 256 GB host RAM).
-Three one-GPU baseline jobs and one Base eval worker can overlap with it.
-Baseline eval uses up to four workers, then FlowRatio eval uses eight.
-The final six pairs split 2/2/1/1; main and winner gradients are weighted by
-sample count and synchronized before the winner correction and clipping.
-Use a NEW WORK directory, not a single-GPU run. Resume with four ranks only.
-To retry FlowRatio alone after the previous job stops:
-`sbatch --nodes=1 --ntasks=1 --gpus=h100:4 --mem=256G run_all.sh train flowratio`.
+Select h100 or h200 independently for single-GPU jobs (GPU_TYPE) and
+the two-GPU FlowRatio job (FLOW_GPU_TYPE, defaults to GPU_TYPE). Both default
+to H100. These are requests, not automatic hardware failover. Pair and eval
+arrays use one GPU per task. Each baseline trains on one GPU; FlowRatio uses
+two GPUs on one node and two accumulation rounds. The last six pairs are
+weighted by actual sample count. Use a fresh WORK, never a four-rank checkpoint.
+Retry FlowRatio only after the previous job stops:
+`sbatch --nodes=1 --ntasks=1 --gpus=h100:2 --mem=256G run_all.sh train flowratio`.
 Each GPU has 8 CPU cores. The report is CPU-only code; export `CPU_PARTITION` if the
 site has a CPU partition accepting the configured QoS, otherwise its job uses a
 standard H100 allocation for compatibility.
@@ -97,5 +111,5 @@ downstream tasks with the new job IDs. Alternatively, after all old jobs have
 stopped, submit the full graph again to reuse verified work. Do not submit
 duplicate graphs against the same WORK concurrently.
 
-The four-rank path needs a real H100/NCCL pilot before estimating throughput.
+The two-rank path needs a real H100/NCCL pilot before estimating throughput.
 Run `python -m pytest -q tests/test_four.py` to test checkpoint restoration on CPU.

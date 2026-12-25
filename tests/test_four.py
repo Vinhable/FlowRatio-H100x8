@@ -5,27 +5,27 @@ from test_default import make_pairs, tiny_flux, train_args, FLUX_CFG, train, loa
 
 
 def worker(rank, args, endpoint):
-    os.environ.update(WORLD_SIZE="4", RANK=str(rank), LOCAL_RANK=str(rank))
+    os.environ.update(WORLD_SIZE="2", RANK=str(rank), LOCAL_RANK=str(rank))
     torch.set_num_threads(1)
     init = torch.distributed.init_process_group
     def start(backend, **kwargs):
-        init("gloo", init_method=endpoint, rank=rank, world_size=4, **kwargs)
+        init("gloo", init_method=endpoint, rank=rank, world_size=2, **kwargs)
     torch.distributed.init_process_group = start
     torch.cuda.is_available = lambda: False
     train.main(args)
 
 
-def test_four_rank_resume(tmp_path):
+def test_two_rank_resume(tmp_path):
     torch.set_num_threads(1)
     common, data = make_pairs(tmp_path, 3.5, tiny_flux())
     cfg = tmp_path / "tiny.json"
     cfg.write_text(json.dumps(FLUX_CFG))
     out = tmp_path / "run"
     args = train_args(common, data, out, "v033", cfg, 3.5)
-    args += ["--batch_pairs","2","--grad_accum","1","--val_permille","220",
+    args += ["--batch_pairs","2","--grad_accum","2","--val_permille","220",
              "--resume_every","1","--keep_every","1"]
     def launch(i):
-        torch.multiprocessing.spawn(worker, (args,(tmp_path / f"init{i}").as_uri()), nprocs=4)
+        torch.multiprocessing.spawn(worker, (args,(tmp_path / f"init{i}").as_uri()), nprocs=2)
     launch(1)
     folder = out / "v033"
     def weights():

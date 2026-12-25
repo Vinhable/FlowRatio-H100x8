@@ -18,6 +18,9 @@ if [[ $# == 0 ]]; then
     python -m pip install -r requirements-h100.txt
     python -m pip install pytest
     python -m pip check
+    # Isolate W&B's protobuf from the HPSv2 stack.
+    python -m venv "$CONDA_PREFIX/monitor"
+    "$CONDA_PREFIX/monitor/bin/python" -m pip install wandb==0.32.0
     python scripts/prepare_hpsv2_headless.py
     python -m pytest -q tests/test_default.py::test_plan_uses_model_card_sampler
     exit 0
@@ -31,7 +34,11 @@ cmd=(python -u run_default.py --task flowratio --runs "$WORK/runs")
 case "$1" in
   --download)
     unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
-    read -rsp 'HF read token (hidden): ' tok
+    if [[ -f ${FLOW_KEYS:-$HOME/.config/flowratio/keys.env} ]]; then
+        tok=$(python monitor.py --hf)
+    else
+        read -rsp 'HF read token (hidden): ' tok
+    fi
     echo
     tok=${tok%$'\r'}
     [[ $tok == hf_* ]] || exit 2

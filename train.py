@@ -357,8 +357,8 @@ def main(argv=None):
     checkpointed = guarded or is_flux or single
     # Runs that publish final/ as a symlink to the last epoch checkpoint and skip the step-0 validation.
     epoch_runs = use_v032 or balanced_rows or is_flux or single
-    distributed_fr = (world == 4 and is_flux and balanced_rows and save_each_epoch
-                      and a.batch_pairs == 2 and a.grad_accum == 1)
+    distributed_fr = (world in (2, 4) and is_flux and balanced_rows and save_each_epoch
+                      and a.batch_pairs == 2 and world * a.grad_accum == 4)
     if checkpointed and world != 1 and not distributed_fr:
         raise ValueError(f"{a.methods} requires one process for resumable updates")
     methods = list(specs)
@@ -385,8 +385,8 @@ def main(argv=None):
     usable_pairs = (len(ds) // global_micro_batch) * global_micro_batch
     if distributed_fr:
         usable_pairs = len(ds)
-        if usable_pairs % global_micro_batch not in (0, 6):
-            raise ValueError("Four-rank FlowRatio requires a full or six-pair tail")
+        if usable_pairs % 8 not in (0, 6):
+            raise ValueError("Distributed FlowRatio requires a full or six-pair tail")
     if not usable_pairs:
         raise ValueError(f"Training needs at least {global_micro_batch} eligible train pairs")
     if (balanced_rows or is_flux or single) and usable_pairs != len(ds):
@@ -836,7 +836,7 @@ def main(argv=None):
                 accumulation_size = min(a.grad_accum, total_micro - step * a.grad_accum)
             if distributed_fr:
                 # Weight each rank by actual local count before averaging across ranks.
-                count = min(global_micro_batch, usable_pairs - (micro % micro_per_epoch) * global_micro_batch)
+                count = min(8, usable_pairs - update_in_epoch * 8)
                 accumulation_size = count / (world * B)
             for m in methods:
                 if specs[m]["kind"] == "sft":
@@ -961,7 +961,8 @@ def main(argv=None):
             if checkpointed and (save_now or step == a.max_steps):
                 v031.save_checkpoint(adapter_dir, lambda p: save_adapter(a.methods, p), opts[a.methods],
                                      control, step, micro, gen, starts_gen, dev)
-                print(f"Saved {a.methods} checkpoint-{step} after {seen(micro)} pairs", flush=True)
+                if rank == 0:
+                    print(f"Saved {a.methods} checkpoint-{step} after {seen(micro)} pairs", flush=True)
                 if os.environ.get("FLOWRATIO_SMOKE_RESUME") == "1" and step == 5 and a.max_steps == 10:
                     print("Smoke: exiting at step 5 to verify restoration", flush=True)
                     return

@@ -22,3 +22,6 @@ logs/
 *.tar.gz
 *.zip
 slurm-*.out
+keys.env
+*.env
+wandb/

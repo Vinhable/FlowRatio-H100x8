@@ -47,7 +47,7 @@ def test_plan_uses_model_card_sampler(tmp_path, monkeypatch):
         assert (str(args.lr), str(args.min_lr)) == tuple(map(str, map(float, spec["lr"][method])))
         # Baselines: PNAPO paper (constant 1e-6, n1 = 1000, n2 = 2000). FlowRatio: original run_flux_v033.py.
         assert (args.lr, args.min_lr) == ((2e-6, 4e-7) if method == "flowratio" else (1e-6, 1e-6))
-        assert (args.warmup, args.rank, args.batch_pairs * args.grad_accum * (4 if method == "flowratio" else 1), args.t_mode) == (500, 32, 8, "uniform")
+        assert (args.warmup, args.rank, args.batch_pairs * args.grad_accum * (2 if method == "flowratio" else 1), args.t_mode) == (500, 32, 8, "uniform")
         rate = [v031.learning_rate(s, args.lr, args.warmup, updates, 2 * updates, args.min_lr) for s in (500, 1840, 3680)]
         assert rate == pytest.approx([args.lr, args.lr, args.min_lr])
         assert method != "pnapo" or (args.n1, args.n2) == (1000, 2000)
