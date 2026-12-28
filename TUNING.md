@@ -23,27 +23,12 @@ Keep the original adapters and per-image scores; W&B summaries cannot
 replace them. Original test PNGs are not required.
 
 ```bash
-bash -eu <<'CHECK'
-command -v sbatch
-for f in submit_tune.sh run_all.sh tune_flux.py "$WORK/.ready" "$RUN/plan.json" \
-         "$RUN/train/flowratio/completed.json" "$CACHE/protocol.json"; do
-    test -f "$f" || { echo "Missing $f"; exit 1; }
-done
-for step in 1840 3680; do
-    f="$RUN/train/flowratio/v033/checkpoint-$step/pytorch_lora_weights.safetensors"
-    test -s "$f" || { echo "Missing $f"; exit 1; }
-done
-for subdir in flowratio/v033 pnapo/pnapo dpo/dpo sft/sft; do
-    test -d "$RUN/train/$subdir/final" || { echo "Missing $subdir/final"; exit 1; }
-done
-for method in base sft dpo pnapo flowratio; do
-    for f in "$CACHE/$method/checkpoint.json" "$CACHE/$method"/scores.shard{0..7}.jsonl; do
-        test -s "$f" || { echo "Missing or empty $f"; exit 1; }
-    done
-done
-echo "Ready"
-CHECK
+bash submit_tune.sh --check
 ```
+
+This checks paths and file sizes without submitting jobs. Full and test-only
+submissions repeat these checks automatically. Dev-only skips the reference
+cache and baseline adapters. Score contents are validated after selection.
 
 ## 2. Submit once
 

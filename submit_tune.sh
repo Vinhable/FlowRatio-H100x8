@@ -6,14 +6,43 @@ export WORK="${WORK:-$PWD/work}"
 root="$WORK/runs/flux_default"
 mode=${1:---full}
 case "$mode" in
-    --full|--dev-only|--test-only) ;;
-    *) echo 'Usage: bash submit_tune.sh [--full | --dev-only | --test-only]' >&2; exit 2;;
+    --full|--dev-only|--test-only|--check) ;;
+    *) echo 'Usage: bash submit_tune.sh [--full | --dev-only | --test-only | --check]' >&2; exit 2;;
 esac
 gpu=${GPU_TYPE:-h100}
 limit=${TUNE_PARALLEL:-8}
 [[ $gpu =~ ^h[12]00$ && $limit =~ ^[1-8]$ ]] || { echo 'Use GPU_TYPE=h100|h200 and TUNE_PARALLEL=1..8'; exit 2; }
-[[ -f "$WORK/.ready" && -f "$root/plan.json" && -f tune_flux.py ]] || { echo 'Check WORK and the current directory'; exit 1; }
-[[ -s "$root/train/flowratio/completed.json" ]] || { echo 'Missing FlowRatio receipt'; exit 1; }
+# Check file metadata only. Test scores must stay unread until selection is locked.
+require_file() {
+    [[ -f "$1" && -s "$1" ]] || { echo "Missing or empty: $1" >&2; exit 1; }
+}
+command -v sbatch >/dev/null || { echo 'Run on a Slurm login node' >&2; exit 1; }
+[[ $WORK == /* && -f "$WORK/.ready" ]] || { echo 'Set WORK to the original absolute path containing .ready' >&2; exit 1; }
+for f in run_all.sh tune_flux.py "$root/plan.json" "$root/train/flowratio/completed.json"; do
+    require_file "$f"
+done
+adapter="$root/train/flowratio/v033"
+for step in 1840 3680; do
+    require_file "$adapter/checkpoint-$step/pytorch_lora_weights.safetensors"
+done
+[[ "$adapter/final" -ef "$adapter/checkpoint-3680" ]] || { echo "Expected $adapter/final to point to checkpoint-3680" >&2; exit 1; }
+if [[ $mode != --dev-only ]]; then
+    cache="$root/eval_full/cfg3.5_steps50_res1024"
+    require_file "$cache/protocol.json"
+    for method in pnapo dpo sft; do
+        require_file "$root/train/$method/$method/final/pytorch_lora_weights.safetensors"
+    done
+    for method in base sft dpo pnapo flowratio; do
+        require_file "$cache/$method/checkpoint.json"
+        for shard in {0..7}; do
+            require_file "$cache/$method/scores.shard$shard.jsonl"
+        done
+    done
+fi
+if [[ $mode == --check ]]; then
+    echo "Ready: $root"
+    exit 0
+fi
 
 submit() {
     local id
