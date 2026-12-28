@@ -28,6 +28,7 @@ from filelock import FileLock
 
 from pv01.artifacts import checkpoint_identity, read_json, write_json
 from pv01 import flux
+from pv01.flux_lora import scheduled_lora, validate_schedule
 from pv01.noise import latent_shape, make_noise_batch
 from pv01.prompts import load_named
 from pv01.rewards import build_scorers
@@ -363,6 +364,18 @@ def score_cached_images(a, scorers, device, items, jobs, pending):
             torch.cuda.empty_cache()
 
 
+def render_identity(a, name, spec):
+    identity = checkpoint_identity(spec)
+    schedules = getattr(a, "flux_lora_schedules", {})
+    if schedules.keys() - set(method_names(a)):
+        raise ValueError("Unknown FLUX LoRA schedule name")
+    if name in schedules:
+        if a.model != flux.MODEL or spec == "base" or (Path(spec) / "config.json").exists():
+            raise ValueError("Only FLUX transformer LoRAs support schedules")
+        identity["flux_lora_scales"] = validate_schedule(schedules[name], a.steps)
+    return identity
+
+
 def generate_and_score(a, pipe=None, scorers=None, device=None, encode_fn=None):
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     if a.require_cuda and torch.device(device).type != "cuda":
@@ -380,7 +393,7 @@ def generate_and_score(a, pipe=None, scorers=None, device=None, encode_fn=None):
     for spec, name in zip(a.methods, method_names(a)):
         odir = root / name
         odir.mkdir(exist_ok=True)
-        check_cache(odir / "checkpoint.json", checkpoint_identity(spec))
+        check_cache(odir / "checkpoint.json", render_identity(a, name, spec))
         todo = [(i, s) for i, s in jobs if not image_path(odir, i, s).exists()]
         if a.score_only and todo:
             raise FileNotFoundError(f"--score-only: {name} is missing {len(todo)} cached images in {odir}")
@@ -428,10 +441,11 @@ def generate_and_score(a, pipe=None, scorers=None, device=None, encode_fn=None):
                 lat = make_noise_batch([EVAL_SEED0 + 1000 * i + s for i, s in chunk], shape, dtype).to(device)
                 if a.model == flux.MODEL:
                     lat = flux.pack(lat)
-                with torch.no_grad():
+                scales = getattr(a, "flux_lora_schedules", {}).get(name)
+                with torch.no_grad(), scheduled_lora(pipe, scales) as schedule:
                     kw = encode_fn([items[i][1] for i, _ in chunk])
                     ims = pipe(latents=lat, num_inference_steps=a.steps, guidance_scale=a.cfg,
-                               height=a.resolution, width=a.resolution, **kw).images
+                               height=a.resolution, width=a.resolution, **schedule, **kw).images
                 for (i, s), im in zip(chunk, ims):
                     path = image_path(odir, i, s)
                     tmp = path.with_suffix(".tmp")
@@ -585,7 +599,8 @@ def drift_lines(a, out, sets):
     return lines + [""]
 
 
-def summarize(a):
+def read_scores(a):
+    """Read and validate score rows without computing or publishing a summary."""
     root = Path(proto_dir(a))
     names = method_names(a)
     records = {}
@@ -607,7 +622,7 @@ def summarize(a):
         if read_protocol(root / "protocol.json") != protocol_identity(a, items):
             raise ValueError(f"{root}: cached evaluation protocol differs from the requested summary")
         for name, spec in zip(names, a.methods):
-            if read_json(root / name / "checkpoint.json") != checkpoint_identity(spec):
+            if read_json(root / name / "checkpoint.json") != render_identity(a, name, spec):
                 raise ValueError(f"{name}: checkpoint differs from the cached scores")
     if a.strict:
         expected = {(i, s) for i in range(len(items)) for s in a.seeds}
@@ -626,6 +641,13 @@ def summarize(a):
         if not metrics:
             raise ValueError("No metric is present in every compared score record")
 
+    return records, common, metrics
+
+
+def summarize(a):
+    root = Path(proto_dir(a))
+    names = method_names(a)
+    records, common, metrics = read_scores(a)
     benchmarks = sorted({records[names[0]][k]["set"] for k in common})
     sets = benchmarks if "all" in benchmarks else benchmarks + ["all"]
     rng = np.random.default_rng(0)
@@ -639,7 +661,7 @@ def summarize(a):
         out["linear_dpo"] = dict(reference=reference, metrics=a.linear_dpo_metrics, render=render, wins={},
                                  display_scales={name: scale for name, (scale, _) in LINEAR_DPO_DISPLAY_SCALES.items()})
     if a.drift:
-        distances = paired_drift(a, root, names, items)
+        distances = paired_drift(a, root, names, load_eval_prompts(a))
         out["drift_metric"] = DRIFT_METRIC
         out["drift"] = {}
         merged_fields.append("drift")

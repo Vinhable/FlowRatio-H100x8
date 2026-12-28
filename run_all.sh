@@ -20,10 +20,18 @@ export WORK="${WORK:-$PWD/work}"
 export HF_HOME="$WORK/huggingface" HF_HUB_CACHE="$WORK/huggingface/hub" TORCH_HOME="$WORK/torch"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1
 export OMP_NUM_THREADS=8 TOKENIZERS_PARALLELISM=false PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-task=${1:?pairs | train | eval | baselines | report}
+task=${1:?pairs | train | eval | baselines | report | tune}
 method=${2:-}
 idx=${SLURM_ARRAY_TASK_ID:-}
 case "$task" in
+  tune)
+    args=("$method" --runs "$WORK/runs")
+    case "$method" in
+      screen|confirm|test) args+=(--shard "${idx:?use --array=0-7}");;
+      train|plan|select|report) ;;
+      *) exit 2;;
+    esac
+    exec python -u tune_flux.py "${args[@]}";;
   pairs) args=(--task pairs --shard "${idx:?use --array=0-7}");;
   train) args=(--task "${method:?method required}" --phase train);;
   eval) args=(--task "${method:?method required}" --phase eval --shard "${idx:?array required}");;

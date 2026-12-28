@@ -6,6 +6,11 @@ pairs. Trains four independent rank-32 LoRAs on 14,718 pairs for two epochs
 FlowRatio, PNAPO, DPO, and SFT on the same 1,500 HPDv2 and 2,000 OPDv1 prompts.
 Generation and evaluation use 1024 px, 50 steps, BF16, distilled guidance 3.5.
 
+**Already have the FLUX run?** Use [FlowRatio-only tuning](TUNING.md) to test the
+saved v0.3.3 adapters. Run `bash submit_tune.sh` from the checkout with the original
+`WORK`. The tuner reuses the four baseline score caches. Only FlowRatio generates
+images. Training is opt-in.
+
 | Method | Pairs/GPU | Accumulation | Activation checkpointing |
 |---|---:|---:|---|
 | FlowRatio (2 ranks) | 2 | 2 | On |
