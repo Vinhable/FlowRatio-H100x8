@@ -1,32 +1,26 @@
-# Run FlowRatio v0.3.3 tuning on FLUX.1-dev
+# FLUX.1-dev: tune FlowRatio LoRA scales
 
-**Only FlowRatio generates new images.** The default run uses existing checkpoints and requires no training. Base, SFT, DPO and PNAPO keep their original scores. The tuner never submits a baseline training, generation or scoring job.
+Use the completed FLUX run. **No training or pair generation is needed.**
+Only FlowRatio renders new images. Base, SFT, DPO and PNAPO reuse saved scores.
+Do not run `commands.txt` for tuning.
 
-For the usual run, complete steps 1 and 2, run **3A once**, then follow steps 4 and 5. Choose 3B if you want to review the dev result before allocating test GPUs. Choose 3C if you want one additional FlowRatio training run.
+## 1. Check the original run
 
-## 1. Open the original checkout on the Slurm login node
-
-Start Bash in the directory containing `run_all.sh`. Use the same shared filesystem, conda environment and absolute `WORK` path as the completed experiment. A fresh clone contains the code and prompts only.
+From the original checkout on the Slurm login node, use the same absolute
+`WORK` path and offline caches. Set `ENV_NAME` if the environment is not
+`flowratio_h100`. Repeat the exports in each new shell.
 
 ```bash
 git pull --ff-only origin main
-
-# If the original run used the default path, keep this line.
-# Otherwise replace it with the absolute path you used for WORK.
 export WORK="${WORK:-$PWD/work}"
 export RUN="$WORK/runs/flux_default"
 export TUNE="$RUN/tune_v033"
 export CACHE="$RUN/eval_full/cfg3.5_steps50_res1024"
-printf 'Original run = %s\nTuning output = %s\n' "$RUN" "$TUNE"
 ```
 
-`WORK` is the directory **containing** `.ready`, `huggingface/`, `torch/` and `runs/`. If you change it, set `RUN`, `TUNE` and `CACHE` again. Repeat these exports when you open a new shell.
-
-The job activates `flowratio_h100` through the Anaconda3 module. Export `ENV_NAME` if your original conda environment has a different name. The tuner uses the offline model and scorer caches. No new HF or W&B tokens are needed.
-
-## 2. Check the files before spending GPU time
-
-Run this read-only check from the same shell. It checks file presence without loading test scores or submitting anything. Continue when it prints **Ready**.
+For a full run, check the files below. Continue only after **Ready**.
+Keep the original adapters and per-image scores; W&B summaries cannot
+replace them. Original test PNGs are not required.
 
 ```bash
 bash -eu <<'CHECK'
@@ -51,129 +45,81 @@ echo "Ready"
 CHECK
 ```
 
-The final comparison needs eight score files per method for the original five methods, including stock FlowRatio. Keep the original checkpoints so their identities can be verified. Original test PNGs are unnecessary. W&B training logs and aggregate tables cannot recover paired wins. Dev-only runs can proceed without the original test scores. If they are archived, defer the reference cache checks until before the test.
-
-## 3. Choose one submission path
-
-Use `submit_tune.sh` for tuning. The separate `commands.txt` starts the original experiment including the baselines.
-
-| Path | Extra training | New dev images | New test images |
-|---|---|---:|---:|
-| A · Full run | None | 1,172 | 0 or 3,500 |
-| B · Review first | None | 1,172 | 0 until the test is submitted |
-| C · Include an LR trial | One FlowRatio run | 1,460 | 0 or 3,500 |
-
-### 3A. Recommended · use the saved checkpoints
+## 2. Submit once
 
 ```bash
 TUNE_TRAIN=0 GPU_TYPE=h100 TUNE_PARALLEL=8 bash submit_tune.sh --full
 ```
 
-This submits four dependent Slurm jobs. The first three are arrays with eight tasks each. Each task uses one GPU. The command returns job IDs immediately. Slurm starts each stage only after the previous stage succeeds.
+Each array has eight independent one-GPU tasks. Set `TUNE_PARALLEL=2` to run
+at most two at once, or `GPU_TYPE=h200` for H200s. Slurm handles dependencies.
 
-| Slurm name | Work performed | What to expect |
-|---|---|---|
-| `FR-screen` | Original FlowRatio and eight candidates on 96 prompts | 864 new images |
-| `FR-confirm` | Original FlowRatio and the top candidate on 154 new prompts | 308 new images |
-| `FR-test` | Lock the choice, then render only the accepted candidate | 1,500 HPDv2 and 2,000 OPDv1 images, or none |
-| `FR-report` | Compare against saved scores | `results.md` and `results.json` |
+| Stage | Work | New images |
+|---|---|---:|
+| FR-screen | Compare eight candidates with original FlowRatio on 96 prompts | 864 |
+| FR-confirm | Compare the winner with original FlowRatio on 154 fresh prompts | 308 |
+| FR-test | Lock the decision, then render the accepted candidate only | 0 or 3,500 |
+| FR-report | Compare with cached scores on HPDv2 and OPDv1 separately | 0 |
 
-If confirmation fails, the test tasks still receive allocations but exit before loading FLUX. The report uses the original FlowRatio results. Use 3B to avoid those test allocations.
+## 3. Monitor and collect results
 
-### 3B. Stop after confirmation and review the decision
+Tuning logs go to Slurm, not W&B. Use the IDs printed at submission.
+
+```bash
+squeue --me -o "%.18i %.18j %.10T %.12M %R"
+ls -lt slurm-FR-*.out | head
+cat "$TUNE/selection.json"  # after selection
+cat "$TUNE/results.md"      # after FR-report
+```
+
+If `selected` is `flowratio`, the original adapter was retained. Test tasks
+still receive allocations but skip generation. Otherwise, the selected
+schedule runs on 1,500 HPDv2 and 2,000 OPDv1 prompts. Share `selection.json`,
+`results.md` and `results.json` from `$TUNE`.
+
+**Recovery:** Check the first failed job with `sacct -j JOB_ID` and its Slurm
+log. Once the old jobs stop, repeat the same command to reuse verified work.
+If selection is locked and only testing failed, use `bash submit_tune.sh --test-only`.
+Restore missing caches or mismatched paths; do not delete manifests or reselect on test data.
+
+## Optional workflows
+
+<details>
+<summary>Review the decision before reserving test GPUs</summary>
+
+Instead of `--full`, run:
 
 ```bash
 TUNE_TRAIN=0 bash submit_tune.sh --dev-only
 ```
 
-Wait for `FR-select` to finish. Then inspect the decision in the same shell.
+Wait for FR-select, then read `$TUNE/selection.json`. Dev does not need the
+original test scores. Restore them before testing or reporting.
+For an accepted candidate run `bash submit_tune.sh --test-only`.
+If the original won, run `bash run_all.sh tune report` on an allowed CPU node.
+Set `CPU_PARTITION` to a valid CPU partition for scheduled selection/reporting;
+otherwise each reserves one GPU.
 
-```bash
-cat "$TUNE/selection.json"
-```
+</details>
 
-- If `selected` is an arm such as `fr_middle`, the candidate passed. Run the command below to generate its test images and report.
-- If `selected` is `flowratio`, the original checkpoint won the decision. No new test images are needed. You can stop here or use the report-only command in step 5.
+<details>
+<summary>Optional training experiment (not part of inference-only tuning)</summary>
 
-```bash
-bash submit_tune.sh --test-only
-```
-
-### 3C. Optional · train one additional FlowRatio LoRA
-
-Choose this **before the first search**. The first run freezes the candidate list in `design.json`. Even `python tune_flux.py plan` creates this file. Once a checkpoint-only design is frozen, the same search cannot add the LR trial.
-
-This path needs the original eight pair shards under `$RUN/pairs/`, including the original pair images and training tensors. It reuses the pairs and leaves all previous checkpoints intact.
+Choose this **before** the first search. Even `python tune_flux.py plan` freezes
+the design. Keep all eight original pair shards, images and tensors.
 
 ```bash
 TUNE_TRAIN=1 FLOW_GPUS=2 GPU_TYPE=h100 bash submit_tune.sh --full
 ```
 
-`FR-lr3` runs first, followed by the same four stages as 3A. To pause after confirmation, replace `--full` with `--dev-only`. See [training settings](#optional-training-trial) below.
+This option adds exactly one independent v0.3.3 run, initialized from FLUX.1-dev. The peak LR changes from 2e-6 to 3e-6 and the cosine floor from 4e-7 to 6e-7. The trial tests whether a larger update helps. Its benefit must be measured on dev. The original 14,718 training pairs, ranking labels, two epochs, effective batch 8, 500-step warmup, beta 2000, four timesteps, rank 32 and winner control stay fixed. Use two or four training GPUs. Resume with the original rank count for this trial. The new checkpoints and training log live under `tune_v033/lr3/train/flowratio/`. The old checkpoints remain untouched.
 
-### Resource settings
+The trial adds three screening arms, epoch 1 at ×1 and epoch 2 at ×1 and ×2.5. There are 1,460 dev renders with the trial or 1,172 by default. No pair generation is scheduled. The first run freezes the candidate list in `design.json`. The optional trial and the default search share one confirmation set and one decision.
 
-| Variable | Default | Effect |
-|---|---|---|
-| `GPU_TYPE` | `h100` | Accepts `h100` or `h200` for tuning GPU jobs |
-| `TUNE_PARALLEL` | `8` | Concurrent tasks per array, from 1 to 8. Set to 2 for a two-GPU limit during inference |
-| `FLOW_GPUS` | `2` | Training GPUs on one node for 3C only. Accepts 2 or 4 |
-| `CPU_PARTITION` | Unset | Set to a valid CPU partition for `FR-select` or `FR-report`. Otherwise they reserve one GPU despite using CPU code |
+</details>
 
-The GPU script defaults to partition `gpu-large` and QoS `priority`. Check these against your cluster's account settings before submission.
-
-## 4. Monitor the jobs
-
-Save the job IDs printed by the submission script. Run these commands from the checkout.
-
-```bash
-squeue --me -o "%.18i %.18j %.10T %.12M %R"
-ls -lt slurm-FR-*.out | head
-```
-
-For a particular job, set `JOB_ID` to the ID printed for that stage. The array parent ID shows all its tasks in accounting.
-
-```bash
-read -rp "Slurm job ID: " JOB_ID
-sacct -j "$JOB_ID" --format=JobID,JobName,State,Elapsed,ExitCode
-```
-
-To follow a running task, use `tail -F` with its actual `slurm-FR-*.out` filename. Press Ctrl+C to stop following the log. A pending `Dependency` is expected while upstream jobs run. An empty queue can also mean a job failed, so check `sacct` and the output files.
-
-## 5. Read the result
-
-After `FR-report` completes, run the following.
-
-```bash
-cat "$TUNE/selection.json"
-cat "$TUNE/results.md"
-```
-
-| File under `$TUNE` | What it tells you |
-|---|---|
-| `design.json` | Frozen prompt indices, checkpoints, LoRA schedules and decision thresholds |
-| `screen.json` | Ranking scores against stock FlowRatio for each challenger |
-| `selection.json` | Candidate, accepted arm, confirmation WR, checks and deployment settings |
-| `reference_scores.json` | Fingerprints of the original scores after selection |
-| `results.md` | Separate HPDv2 and OPDv1 tables of means, WR and WR changes with 95% intervals |
-| `results.json` | Numeric results including stock FlowRatio WR for each baseline |
-| `test/cfg3.5_steps50_res1024/<selected>/` | New test images and scores only when a challenger passed |
-
-The dev WR in `selection.json` is against **original FlowRatio**. To see whether tuning beat PNAPO, read the `pnapo` row in each benchmark's WR table in `results.md`. A WR above 50% favors the selected FlowRatio model. A positive WR change means it beat that baseline more often than original FlowRatio did. These are separate questions.
-
-**Report only.** If all required scores exist, the following runs the CPU report without scheduling inference. Use a node where CPU reporting is allowed and the same environment is available.
-
-```bash
-bash run_all.sh tune report
-```
-
-## 6. Recover from an interrupted run
-
-- Check `sacct` and the first failed stage's Slurm log. Wait until the old jobs have stopped before resubmitting into the same `WORK`.
-- Repeat the original command to reuse verified checkpoints, images and scores. For 3C retain the same `FLOW_GPUS` count. If only the test failed after a locked decision, use `bash submit_tune.sh --test-only`.
-- For missing or inconsistent reference scores, restore the original cache and checkpoint paths. The tuner stops on a cache mismatch.
-- For a plan, protocol or checkpoint mismatch, check the original absolute `WORK`, PyTorch version, prompt files and checkpoint identities. Preserve the manifests and the selected arm when resuming.
-- If `selection.json` is missing after screening, check `FR-confirm` and then `FR-select` for 3B or `FR-test` for 3A. The screening job alone does not make the decision.
+<details>
+<summary>LoRA schedules, selection criteria and reporting</summary>
 
 ## What changes
 
@@ -193,12 +139,6 @@ The original run used HPSv2.1 pair labels. High pair accuracy does not establish
 
 The multipliers are absolute relative to each layer's saved scaling. Every batch restores the initial scaling, including on exceptions. The full 50-step schedule is part of the image cache identity.
 
-### Optional training trial
-
-Path 3C adds exactly one independent v0.3.3 run, initialized from FLUX.1-dev. The peak LR changes from 2e-6 to 3e-6 and the cosine floor from 4e-7 to 6e-7. The trial tests whether a larger update helps. Its benefit must be measured on dev. The original 14,718 training pairs, ranking labels, two epochs, effective batch 8, 500-step warmup, beta 2000, four timesteps, rank 32 and winner control stay fixed. Use two or four training GPUs. Resume with the original rank count for this trial. The new checkpoints and training log live under `tune_v033/lr3/train/flowratio/`. The old checkpoints remain untouched.
-
-The trial adds three screening arms, epoch 1 at ×1 and epoch 2 at ×1 and ×2.5. There are 1,460 dev renders with the trial or 1,172 by default. No pair generation is scheduled. The first run freezes the candidate list in `design.json`. The optional trial and the default search share one confirmation set and one decision.
-
 ## Selection and reporting
 
 1. Recreate the 282 held-out indices using the training split in shard order. Exclude the first 32 used by training validation. Shuffle the remaining 250 with seed 731. None are training rows or benchmark prompts.
@@ -208,6 +148,11 @@ The trial adds three screening arms, epoch 1 at ×1 and epoch 2 at ×1 and ×2.5
 5. If accepted, render only the selected FlowRatio arm on the original 1,500 HPDv2 then 2,000 OPDv1 prompts at seed 0. The combined order preserves the original global noise indices. If rejected, report the existing FlowRatio results with zero change. Never reselect using test performance.
 
 Read `results.md` for raw means, paired WR against each fixed reference and changes in WR relative to original FlowRatio. `results.json` stores the same data and the original WR for each reference. A change is the difference between two paired win indicators against the same reference on the same prompt, averaged in percentage points. Intervals use 5,000 whole-prompt bootstrap draws per benchmark. They are pointwise intervals and do not adjust for multiple comparisons. Report losses as well as gains. Identify the model as *tuned FlowRatio* and disclose the extra search budget when comparing with fixed baselines.
+
+</details>
+
+<details>
+<summary>Deployment example and local tests</summary>
 
 ## Reuse the selected adapter
 
@@ -243,3 +188,5 @@ python -m pytest -q tests/test_tune_flux.py
 ```
 
 These tests use a small FLUX transformer, synthetic scores and the repository's frozen prompts. They check step scaling, restoration, cache invalidation, selection, rejection, optional training arguments and separate benchmark reports without downloading the full model.
+
+</details>
