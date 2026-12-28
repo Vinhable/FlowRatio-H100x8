@@ -1,6 +1,9 @@
 # FLUX.1-dev: tune FlowRatio LoRA scales
 
-Use the completed FLUX run. **No training or pair generation is needed.**
+Use the completed FLUX run. **Train one additional FlowRatio LoRA, then tune scales.**
+The new run starts from FLUX.1-dev with peak LR 3e-6 instead of 2e-6 and
+cosine floor 6e-7 instead of 4e-7. Keep all eight original pair shards
+(images and tensors). No pairs are regenerated.
 Only FlowRatio renders new images. Base, SFT, DPO and PNAPO reuse saved scores.
 Do not run `commands.txt` for tuning.
 
@@ -23,6 +26,7 @@ Keep the original adapters and per-image scores; W&B summaries cannot
 replace them. Original test PNGs are not required.
 
 ```bash
+export TUNE_TRAIN=1 FLOW_GPUS=2 GPU_TYPE=h100 TUNE_PARALLEL=8
 bash submit_tune.sh --check
 ```
 
@@ -33,15 +37,21 @@ cache and baseline adapters. Score contents are validated after selection.
 ## 2. Submit once
 
 ```bash
-TUNE_TRAIN=0 GPU_TYPE=h100 TUNE_PARALLEL=8 bash submit_tune.sh --full
+bash submit_tune.sh --full
 ```
 
-Each array has eight independent one-GPU tasks. Set `TUNE_PARALLEL=2` to run
+FR-lr3 uses two GPUs on one node by default (or set `FLOW_GPUS=4`).
+Keep the original 14,718 pairs, two epochs, 3,680 updates and effective batch 8.
+Resume with the same GPU count. A completed trial is reused. Checkpoints and
+logs are separate under `$TUNE/lr3/train/flowratio/`.
+
+Each inference array has eight independent one-GPU tasks. Set `TUNE_PARALLEL=2` to run
 at most two at once, or `GPU_TYPE=h200` for H200s. Slurm handles dependencies.
 
 | Stage | Work | New images |
 |---|---|---:|
-| FR-screen | Compare eight candidates with original FlowRatio on 96 prompts | 864 |
+| FR-lr3 | Train one higher-LR FlowRatio adapter | 0 |
+| FR-screen | Compare 11 candidates with original FlowRatio on 96 prompts | 1,152 |
 | FR-confirm | Compare the winner with original FlowRatio on 154 fresh prompts | 308 |
 | FR-test | Lock the decision, then render the accepted candidate only | 0 or 3,500 |
 | FR-report | Compare with cached scores on HPDv2 and OPDv1 separately | 0 |
@@ -75,7 +85,7 @@ Restore missing caches or mismatched paths; do not delete manifests or reselect 
 Instead of `--full`, run:
 
 ```bash
-TUNE_TRAIN=0 bash submit_tune.sh --dev-only
+bash submit_tune.sh --dev-only
 ```
 
 Wait for FR-select, then read `$TUNE/selection.json`. Dev does not need the
@@ -88,18 +98,13 @@ otherwise each reserves one GPU.
 </details>
 
 <details>
-<summary>Optional training experiment (not part of inference-only tuning)</summary>
+<summary>Skip training or resume an earlier inference-only design</summary>
 
-Choose this **before** the first search. Even `python tune_flux.py plan` freezes
-the design. Keep all eight original pair shards, images and tensors.
-
-```bash
-TUNE_TRAIN=1 FLOW_GPUS=2 GPU_TYPE=h100 bash submit_tune.sh --full
-```
-
-This option adds exactly one independent v0.3.3 run, initialized from FLUX.1-dev. The peak LR changes from 2e-6 to 3e-6 and the cosine floor from 4e-7 to 6e-7. The trial tests whether a larger update helps. Its benefit must be measured on dev. The original 14,718 training pairs, ranking labels, two epochs, effective batch 8, 500-step warmup, beta 2000, four timesteps, rank 32 and winner control stay fixed. Use two or four training GPUs. Resume with the original rank count for this trial. The new checkpoints and training log live under `tune_v033/lr3/train/flowratio/`. The old checkpoints remain untouched.
-
-The trial adds three screening arms, epoch 1 at ×1 and epoch 2 at ×1 and ×2.5. There are 1,460 dev renders with the trial or 1,172 by default. No pair generation is scheduled. The first run freezes the candidate list in `design.json`. The optional trial and the default search share one confirmation set and one decision.
+Set `export TUNE_TRAIN=0` before checking and submitting. A fresh inference-only
+search uses eight candidates and 1,172 dev images instead of 1,460.
+A frozen design cannot be expanded in place. If an LR trial already exists,
+its adapters remain part of the search. Do not run `python tune_flux.py plan`
+before the default job: it would freeze the original grid without the LR trial.
 
 </details>
 
@@ -121,6 +126,9 @@ The original run used HPSv2.1 pair labels. High pair accuracy does not establish
 | fr_early | 3680 | 4 | 2 | 1 |
 | fr_middle | 3680 | 1 | 4 | 1 |
 | fr_late | 3680 | 1 | 2 | 4 |
+| fr_lr3_e1 (higher LR) | 1840 | 1 | 1 | 1 |
+| fr_lr3 (higher LR) | 3680 | 1 | 1 | 1 |
+| fr_lr3_x2p5 (higher LR) | 3680 | 2.5 | 2.5 | 2.5 |
 
 The multipliers are absolute relative to each layer's saved scaling. Every batch restores the initial scaling, including on exceptions. The full 50-step schedule is part of the image cache identity.
 
@@ -172,6 +180,6 @@ Run this snippet in the project environment with the same model cache and the pa
 python -m pytest -q tests/test_tune_flux.py
 ```
 
-These tests use a small FLUX transformer, synthetic scores and the repository's frozen prompts. They check step scaling, restoration, cache invalidation, selection, rejection, optional training arguments and separate benchmark reports without downloading the full model.
+These tests use a small FLUX transformer, synthetic scores and the repository's frozen prompts. They check step scaling, restoration, cache invalidation, selection, rejection, higher-LR training arguments and separate benchmark reports without downloading the full model.
 
 </details>

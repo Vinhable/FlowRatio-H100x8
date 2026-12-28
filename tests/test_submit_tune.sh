@@ -48,3 +48,27 @@ bash submit_tune.sh --check
 bash submit_tune.sh --full
 [[ $(tail -4 "$WORK/calls" | awk '{print $NF}' | xargs) == "screen confirm test report" ]]
 [[ $(wc -l < "$WORK/calls") == 7 ]]
+unset TUNE_TRAIN FLOW_GPUS
+if bash submit_tune.sh --full; then exit 1; fi
+[[ $(wc -l < "$WORK/calls") == 7 ]]
+for shard in {00..07}; do
+    for file in info.json prompts.jsonl prompt_embeds.npy pooled.npy x0_w.npy x0_l.npy delta_r.npy; do
+        fixture "$root/pairs/shard_$shard/$file"
+    done
+done
+bash submit_tune.sh --check
+[[ $(wc -l < "$WORK/calls") == 7 ]]
+bash submit_tune.sh --full
+[[ $(wc -l < "$WORK/calls") == 12 ]]
+[[ $(tail -5 "$WORK/calls" | awk '{print $NF}' | xargs) == "train screen confirm test report" ]]
+grep -q 'FR-lr3 .*--gpus=h100:2' "$WORK/calls"
+tail -4 "$WORK/calls" | grep -q 'FR-screen --dependency=afterok:'
+fixture "$root/tune_v033/design.json"
+if bash submit_tune.sh --full; then exit 1; fi
+fixture "$root/tune_v033/lr3/plan.json"
+fixture "$root/tune_v033/lr3/train/flowratio/completed.json"
+bash submit_tune.sh --full
+[[ $(wc -l < "$WORK/calls") == 16 ]]
+fixture "$root/tune_v033/selection.json"
+bash submit_tune.sh --test-only
+[[ $(wc -l < "$WORK/calls") == 18 ]]

@@ -39,6 +39,32 @@ if [[ $mode != --dev-only ]]; then
         done
     done
 fi
+# A test-only retry never schedules training or needs the original pairs.
+train_lr=0
+if [[ $mode != --test-only ]]; then
+    train_lr=${TUNE_TRAIN:-1}
+    [[ $train_lr == 0 || $train_lr == 1 ]] || { echo 'Use TUNE_TRAIN=0 or 1' >&2; exit 2; }
+    trial="$root/tune_v033/lr3"
+    if [[ $train_lr == 1 ]]; then
+        export FLOW_GPUS=${FLOW_GPUS:-2}
+        [[ $FLOW_GPUS == 2 || $FLOW_GPUS == 4 ]] || { echo 'Use FLOW_GPUS=2 or 4' >&2; exit 2; }
+        if [[ -f "$root/tune_v033/design.json" && ! -f "$trial/plan.json" ]]; then
+            echo 'Frozen checkpoint-only design: resume with TUNE_TRAIN=0 or use a separate WORK.' >&2
+            exit 1
+        fi
+        if [[ -s "$trial/train/flowratio/completed.json" ]]; then
+            require_file "$trial/plan.json"
+            train_lr=0
+            echo 'Reusing completed LR trial' >&2
+        else
+            for shard in {00..07}; do
+                for file in info.json prompts.jsonl prompt_embeds.npy pooled.npy x0_w.npy x0_l.npy delta_r.npy; do
+                    require_file "$root/pairs/shard_$shard/$file"
+                done
+            done
+        fi
+    fi
+fi
 if [[ $mode == --check ]]; then
     echo "Ready: $root"
     exit 0
@@ -56,14 +82,7 @@ submit() {
 dep=()
 array=(--gpus="$gpu:1" --array="0-7%$limit")
 if [[ $mode != --test-only ]]; then
-    [[ ${TUNE_TRAIN:-0} == 0 || ${TUNE_TRAIN:-0} == 1 ]] || exit 2
-    if [[ ${TUNE_TRAIN:-0} == 1 ]]; then
-        export FLOW_GPUS=${FLOW_GPUS:-2}
-        [[ $FLOW_GPUS == 2 || $FLOW_GPUS == 4 ]] || exit 2
-        if [[ -f "$root/tune_v033/design.json" && ! -f "$root/tune_v033/lr3/plan.json" ]]; then
-            echo 'Choose the optional LR trial before the first dev run' >&2
-            exit 1
-        fi
+    if [[ $train_lr == 1 ]]; then
         lr=$(submit --job-name=FR-lr3 --nodes=1 --ntasks=1 --mem=256G --gpus="$gpu:$FLOW_GPUS" run_all.sh tune train)
         dep=(--dependency="afterok:$lr")
     fi
