@@ -65,6 +65,8 @@ if [[ $mode != --test-only ]]; then
         fi
     fi
 fi
+export FLOW_HF_REPO=${FLOW_HF_REPO:?Set owner/private-dataset for backups}
+[[ $FLOW_HF_REPO =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && ${WANDB_MODE:-online} == online ]] || exit 2
 if [[ $mode == --check ]]; then
     echo "Ready: $root"
     exit 0
@@ -79,30 +81,51 @@ submit() {
     echo "$id"
 }
 
+backup_stage() {
+    local opts=(--gpus="$gpu:1")
+    if [[ -n ${CPU_PARTITION:-} ]]; then
+        opts=(--partition="$CPU_PARTITION" --cpus-per-task=4 --mem=32G --output='slurm-%x-%j.out' --wrap="bash run_all.sh backup")
+    else
+        opts+=(run_all.sh backup)
+    fi
+    local id
+    id=$(submit --job-name="FR-save-$1" "${dep[@]}" --time=24:00:00 "${opts[@]}")
+    dep=(--dependency="afterok:$id")
+}
+
+if [[ $mode == --test-only ]]; then
+    require_file "$root/tune_v033/selection.json"
+fi
 dep=()
+backup_stage original
 array=(--gpus="$gpu:1" --array="0-7%$limit")
 if [[ $mode != --test-only ]]; then
     if [[ $train_lr == 1 ]]; then
-        lr=$(submit --job-name=FR-lr3 --nodes=1 --ntasks=1 --mem=256G --gpus="$gpu:$FLOW_GPUS" run_all.sh tune train)
+        lr=$(submit --job-name=FR-lr3 "${dep[@]}" --nodes=1 --ntasks=1 --mem=256G --gpus="$gpu:$FLOW_GPUS" run_all.sh tune train)
         dep=(--dependency="afterok:$lr")
+        backup_stage lr3
     fi
     screen=$(submit --job-name=FR-screen "${dep[@]}" "${array[@]}" run_all.sh tune screen)
-    confirm=$(submit --job-name=FR-confirm --dependency="afterok:$screen" "${array[@]}" run_all.sh tune confirm)
+    dep=(--dependency="afterok:$screen")
+    backup_stage screen
+    confirm=$(submit --job-name=FR-confirm "${dep[@]}" "${array[@]}" run_all.sh tune confirm)
     dep=(--dependency="afterok:$confirm")
-else
-    [[ -s "$root/tune_v033/selection.json" ]] || { echo 'Run --dev-only first'; exit 1; }
+    backup_stage confirm
 fi
 
 last=select
 if [[ $mode != --dev-only ]]; then
     test_id=$(submit --job-name=FR-test "${dep[@]}" "${array[@]}" run_all.sh tune test)
     dep=(--dependency="afterok:$test_id")
+    backup_stage test
     last=report
 fi
 
 if [[ -n ${CPU_PARTITION:-} ]]; then
-    submit --job-name="FR-$last" "${dep[@]}" --partition="$CPU_PARTITION" --cpus-per-task=4 --mem=32G \
-        --time=01:00:00 --output='slurm-%x-%j.out' --wrap="bash run_all.sh tune $last"
+    finish=$(submit --job-name="FR-$last" "${dep[@]}" --partition="$CPU_PARTITION" --cpus-per-task=4 --mem=32G \
+        --time=01:00:00 --output='slurm-%x-%j.out' --wrap="bash run_all.sh tune $last")
 else
-    submit --job-name="FR-$last" "${dep[@]}" --gpus="$gpu:1" --time=01:00:00 run_all.sh tune "$last"
+    finish=$(submit --job-name="FR-$last" "${dep[@]}" --gpus="$gpu:1" --time=01:00:00 run_all.sh tune "$last")
 fi
+dep=(--dependency="afterok:$finish")
+backup_stage "$last"

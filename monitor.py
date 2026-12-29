@@ -32,14 +32,31 @@ def metrics(line):
     return {}
 
 
+def publish(root, run, wandb, revision):
+    artifact = wandb.Artifact("flowratio-results", type="results",
+                              metadata={"hf_repo": os.environ["FLOW_HF_REPO"], "revision": revision})
+    for pattern in ("report.json", "eval_full/*/summary.json", "eval_full/*/summary.md", "train/*/log.jsonl",
+                    "tune_v033/lr3/train/flowratio/log.jsonl", "tune_v033/selection.json", "tune_v033/results.json", "tune_v033/screen.json",
+                    "tune_v033/results.md"):
+        for path in root.glob(pattern):
+            if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root.resolve()):
+                artifact.add_file(str(path), name=path.relative_to(root).as_posix())
+    run.summary["hf_revision"] = revision
+    run.log_artifact(artifact).wait()
+
+
 def main(args):
     import wandb
     def arg(flag, default=""):
         return args[args.index(flag)+1] if flag in args else default
     root = Path(arg("--runs")) / "flux_default"
     task, phase, shard = arg("--task"), arg("--phase"), arg("--shard")
+    tune = task == "tune"
+    backup = task == "backup"
     label = "-".join(filter(None, [task, phase, shard]))
     mode = os.getenv("WANDB_MODE", "online")
+    if backup and mode != "online":
+        raise ValueError("Backup requires online W&B")
     if mode not in ("online", "offline"):
         raise ValueError("Set WANDB_MODE to online or offline")
     if mode == "online":
@@ -53,14 +70,23 @@ def main(args):
     try:
         run = wandb.init(mode=mode, **settings)
     except Exception:
-        if mode != "online":
+        if backup or mode != "online":
             raise
         print("W&B unavailable: switching to offline logging; sync after the job.", flush=True)
         run = wandb.init(mode="offline", **settings)
     os.environ.pop("WANDB_API_KEY", None)
     code = 1
     try:
-        proc = subprocess.Popen([os.environ["FLOW_PYTHON"], "-u", "run_default.py", *args],
+        if backup:
+            publish(root, run, wandb, arg("--revision"))
+            code = 0
+            return code
+        worker = ["run_default.py", *args]
+        if tune:
+            worker = ["tune_flux.py", phase, "--runs", arg("--runs")]
+            if shard:
+                worker += ["--shard", shard]
+        proc = subprocess.Popen([os.environ["FLOW_PYTHON"], "-u", *worker],
                                 stdout=subprocess.PIPE, text=True)
         for line in proc.stdout:
             print(line, end="", flush=True)
@@ -75,6 +101,15 @@ def main(args):
             report = json.loads((root/"report.json").read_text())
             summary = json.loads(Path(report["report"]).with_suffix(".json").read_text())
             run.log({"eval": summary["mean"], "win_rate": report["win_rate"]})
+        if not code and tune and phase in ("select", "report"):
+            folder = root / "tune_v033"
+            decision = json.loads((folder / "selection.json").read_text())
+            run.log({"selected": decision["selected"], "dev_wr": decision["macro_wr"]})
+            if phase == "report":
+                for tag, result in json.loads((folder / "results.json").read_text()).items():
+                    run.log({tag + "/macro_gain_pp": result["macro_gain_pp"],
+                             tag + "/means": {m: dict(zip(result["metrics"], values))
+                                              for m, values in result["means"].items()}})
         run.summary["exit_code"] = code
     finally:
         run.finish(exit_code=code)

@@ -23,7 +23,13 @@ export OMP_NUM_THREADS=8 TOKENIZERS_PARALLELISM=false PYTORCH_CUDA_ALLOC_CONF=ex
 task=${1:?pairs | train | eval | baselines | report | tune}
 method=${2:-}
 idx=${SLURM_ARRAY_TASK_ID:-}
+export FLOW_PYTHON="$CONDA_PREFIX/bin/python"
 case "$task" in
+  backup|restore)
+    unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
+    export HF_HUB_DISABLE_XET=1 HF_HUB_DOWNLOAD_TIMEOUT=300
+    if [[ $task == restore ]]; then exec python -u backup.py restore; fi
+    exec python -u backup.py save;;
   tune)
     args=("$method" --runs "$WORK/runs")
     case "$method" in
@@ -31,7 +37,8 @@ case "$task" in
       train|plan|select|report) ;;
       *) exit 2;;
     esac
-    exec python -u tune_flux.py "${args[@]}";;
+    if [[ $method == plan ]]; then exec python -u tune_flux.py "${args[@]}"; fi
+    exec "$CONDA_PREFIX/monitor/bin/python" -u monitor.py --task tune --phase "$method" "${args[@]:1}";;
   pairs) args=(--task pairs --shard "${idx:?use --array=0-7}");;
   train) args=(--task "${method:?method required}" --phase train);;
   eval) args=(--task "${method:?method required}" --phase eval --shard "${idx:?array required}");;
@@ -52,5 +59,4 @@ if [[ $task != report ]]; then
   fi
   python -c 'import os,torch; assert torch.cuda.device_count()==int(os.environ["EXPECTED_GPUS"]) and torch.cuda.is_bf16_supported(), "Unexpected count or missing BF16 GPU"; print(torch.cuda.get_device_name())'
 fi
-export FLOW_PYTHON="$CONDA_PREFIX/bin/python"
 exec "$CONDA_PREFIX/monitor/bin/python" -u monitor.py --model flux --runs "$WORK/runs" "${args[@]}"

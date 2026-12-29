@@ -19,7 +19,46 @@ export WORK="${WORK:-$PWD/work}"
 export RUN="$WORK/runs/flux_default"
 export TUNE="$RUN/tune_v033"
 export CACHE="$RUN/eval_full/cfg3.5_steps50_res1024"
+export FLOW_KEYS="$HOME/.config/flowratio/keys.env"
+export WANDB_MODE=online WANDB_PROJECT=flowratio-flux
+read -rp 'Dedicated private HF dataset (owner/name): ' FLOW_HF_REPO
+export FLOW_HF_REPO
+read -rp 'CPU partition with Internet (blank to reserve one GPU per backup): ' CPU_PARTITION
+export CPU_PARTITION
+test -s "$FLOW_KEYS" && chmod 600 "$FLOW_KEYS"
 ```
+
+Use the existing two-line keys file outside Git. If missing, install it once:
+
+```bash
+install -d -m 700 "$HOME/.config/flowratio"
+read -rp 'Path to the private two-line key file: ' SOURCE_KEYS
+install -m 600 "$SOURCE_KEYS" "$FLOW_KEYS"
+```
+
+The file must contain `HF_TOKEN=...` (write access to the dedicated private
+**dataset**, including creation if needed) and `WANDB_API_KEY=...` on separate
+lines, without quotes. A read-only download token is insufficient. Confirm that
+the W&B project is private and set `WANDB_ENTITY` if not using the default account.
+Use the existing Conda environment and isolated monitor from `bash setup_env.sh`.
+Never commit or paste keys into job commands. Backup nodes need Internet access,
+space in TMPDIR for the largest tar part and sufficient HF storage for all
+pairs, PNGs, score caches, checkpoints and optimizer states. The initial upload
+can be large. Do not run overlapping submissions or backups against one WORK.
+
+### Save existing results immediately (no training)
+
+On a transfer node where uploads are allowed, with the exports above and all
+writers stopped, run:
+
+```bash
+bash run_all.sh backup
+```
+
+This also works without a full tuning preflight if some original files are
+missing. It archives **available** files only. Record the printed HF commit
+and check the W&B `flowratio-results` artifact. This standalone command is
+optional: the scheduled pipeline runs it automatically before any new work.
 
 For a full run, check the files below. Continue only after **Ready**.
 Keep the original adapters and per-image scores; W&B summaries cannot
@@ -40,6 +79,16 @@ cache and baseline adapters. Score contents are validated after selection.
 bash submit_tune.sh --full
 ```
 
+The first job, FR-save-original, must succeed before training. Each completed
+stage below has its own FR-save-* job before the next stage. Confirm the last
+FR-save-report (or FR-save-select) succeeds. Backups use CPU_PARTITION when
+set, otherwise one GPU per backup. The 24-hour backup time limit must fit the
+partition. Uploads are incremental; a failure blocks dependent jobs. After
+fixing permissions, connectivity or capacity, wait for all jobs to stop and
+repeat the same submission. The HF index is published last; older revisions
+remain available. Checkpoints are archived **at stage boundaries**, not every
+optimizer step. If interrupted mid-stage, manually back up the stopped run.
+
 FR-lr3 uses two GPUs on one node by default (or set `FLOW_GPUS=4`).
 Keep the original 14,718 pairs, two epochs, 3,680 updates and effective batch 8.
 Resume with the same GPU count. A completed trial is reused. Checkpoints and
@@ -58,7 +107,11 @@ at most two at once, or `GPU_TYPE=h200` for H200s. Slurm handles dependencies.
 
 ## 3. Monitor and collect results
 
-Tuning logs go to Slurm, not W&B. Use the IDs printed at submission.
+W&B tracks live training, shard progress and final metrics. Each backup also
+publishes training JSONL logs, available reports and the HF revision to W&B.
+Raw Slurm stdout, credentials, W&B internals and HF/model caches are excluded.
+If a compute job falls back to offline W&B, sync it from a connected node
+using the existing README instructions. Use the IDs printed at submission.
 
 ```bash
 squeue --me -o "%.18i %.18j %.10T %.12M %R"
@@ -76,6 +129,27 @@ schedule runs on 1,500 HPDv2 and 2,000 OPDv1 prompts. Share `selection.json`,
 log. Once the old jobs stop, repeat the same command to reuse verified work.
 If selection is locked and only testing failed, use `bash submit_tune.sh --test-only`.
 Restore missing caches or mismatched paths; do not delete manifests or reselect on test data.
+
+## Restore after cleanup
+
+Stop all writers. Reuse the same absolute WORK path, code and exports from
+section 1. Restore only from your own trusted dataset. The destination
+`$WORK/runs/flux_default` must **not exist**. Preserve any surviving partial
+run separately. Ensure space for both the HF download cache and extracted run.
+
+```bash
+read -rp 'Full HF backup commit (blank for latest): ' FLOW_REVISION
+export FLOW_REVISION
+bash run_all.sh restore
+```
+
+The restore verifies SHA-256, restores checkpoint timestamps and recreates
+final adapter links. If the model caches or .ready marker were also removed,
+run `bash setup_env.sh --download` after restore. Then:
+
+```bash
+bash submit_tune.sh --check && bash submit_tune.sh --full
+```
 
 ## Optional workflows
 

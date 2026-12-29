@@ -7,6 +7,7 @@ cache="$root/eval_full/cfg3.5_steps50_res1024"
 adapter="$root/train/flowratio/v033"
 export TUNE_TRAIN=0 GPU_TYPE=h100 TUNE_PARALLEL=8
 unset CPU_PARTITION
+export FLOW_HF_REPO=test/private WANDB_MODE=online
 sbatch() {
     echo "$*" >> "$WORK/calls"
     echo "$BASHPID"
@@ -28,7 +29,7 @@ else
     ln -s checkpoint-3680 "$adapter/final"
 fi
 bash submit_tune.sh --dev-only
-[[ $(wc -l < "$WORK/calls") == 3 ]]
+[[ $(wc -l < "$WORK/calls") == 7 ]]
 fixture "$cache/protocol.json"
 for method in base sft dpo pnapo flowratio; do
     if [[ $method != base && $method != flowratio ]]; then
@@ -44,31 +45,31 @@ done
 if bash submit_tune.sh --full; then exit 1; fi
 fixture "$cache/flowratio/scores.shard7.jsonl"
 bash submit_tune.sh --check
-[[ $(wc -l < "$WORK/calls") == 3 ]]
-bash submit_tune.sh --full
-[[ $(tail -4 "$WORK/calls" | awk '{print $NF}' | xargs) == "screen confirm test report" ]]
 [[ $(wc -l < "$WORK/calls") == 7 ]]
+bash submit_tune.sh --full
+[[ $(tail -9 "$WORK/calls" | awk '{print $NF}' | xargs) == "backup screen backup confirm backup test backup report backup" ]]
+[[ $(wc -l < "$WORK/calls") == 16 ]]
 unset TUNE_TRAIN FLOW_GPUS
 if bash submit_tune.sh --full; then exit 1; fi
-[[ $(wc -l < "$WORK/calls") == 7 ]]
+[[ $(wc -l < "$WORK/calls") == 16 ]]
 for shard in {00..07}; do
     for file in info.json prompts.jsonl prompt_embeds.npy pooled.npy x0_w.npy x0_l.npy delta_r.npy; do
         fixture "$root/pairs/shard_$shard/$file"
     done
 done
 bash submit_tune.sh --check
-[[ $(wc -l < "$WORK/calls") == 7 ]]
+[[ $(wc -l < "$WORK/calls") == 16 ]]
 bash submit_tune.sh --full
-[[ $(wc -l < "$WORK/calls") == 12 ]]
-[[ $(tail -5 "$WORK/calls" | awk '{print $NF}' | xargs) == "train screen confirm test report" ]]
+[[ $(wc -l < "$WORK/calls") == 27 ]]
+[[ $(tail -11 "$WORK/calls" | awk '{print $NF}' | xargs) == "backup train backup screen backup confirm backup test backup report backup" ]]
 grep -q 'FR-lr3 .*--gpus=h100:2' "$WORK/calls"
-tail -4 "$WORK/calls" | grep -q 'FR-screen --dependency=afterok:'
+tail -9 "$WORK/calls" | grep -q 'FR-screen --dependency=afterok:'
 fixture "$root/tune_v033/design.json"
 if bash submit_tune.sh --full; then exit 1; fi
 fixture "$root/tune_v033/lr3/plan.json"
 fixture "$root/tune_v033/lr3/train/flowratio/completed.json"
 bash submit_tune.sh --full
-[[ $(wc -l < "$WORK/calls") == 16 ]]
+[[ $(wc -l < "$WORK/calls") == 36 ]]
 fixture "$root/tune_v033/selection.json"
 bash submit_tune.sh --test-only
-[[ $(wc -l < "$WORK/calls") == 18 ]]
+[[ $(wc -l < "$WORK/calls") == 41 ]]
