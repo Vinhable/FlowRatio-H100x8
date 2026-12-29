@@ -27,7 +27,7 @@ def allowed(rel):
              not re.search(r"token|secret|password|credential|api_key|keys\.", rel.name, re.I)))
 
 
-def inventory(root):
+def inventory(root, *, live=False):
     files, links = {}, {}
     for base, dirs, names in os.walk(root, onerror=raise_error):
         folder = Path(base)
@@ -43,7 +43,12 @@ def inventory(root):
                 elif allowed(rel):
                     raise ValueError(f"Unexpected symlink: {rel}")
             elif name in names and allowed(rel):
-                stat = path.stat()
+                try:
+                    stat = path.stat()
+                except FileNotFoundError:
+                    if live:
+                        continue
+                    raise
                 files[rel.as_posix()] = [stat.st_size, stat.st_mtime_ns]
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in {"wandb", "locks"}
                          and (folder != root or d in TOP))
@@ -114,6 +119,7 @@ def restore(root, store):
     with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
         stage = Path(tmp) / "restored"
         stage.mkdir()
+        print("Restoring", manifest.get("status", "full"), flush=True)
         for part in manifest["chunks"].values():
             archive = store.get(part["archive"])
             if part["archive"] != "flowratio/parts/" + digest(archive) + ".tar":
@@ -124,6 +130,9 @@ def restore(root, store):
                     name = member.name
                     if not member.isfile() or not allowed(Path(name)):
                         raise ValueError(f"Unsafe archive entry: {name}")
+                    # Incremental archives may contain superseded files.
+                    if name not in expected and manifest.get("status") in {"live", "full"}:
+                        continue
                     size, ns = expected.pop(name)
                     if size != member.size:
                         raise ValueError(name)
@@ -184,6 +193,8 @@ if __name__ == "__main__":
     os.umask(0o077)
     folder = Path(os.environ["WORK"]).resolve() / "runs/flux_default"
     save = sys.argv[1] == "save"
+    if not save and os.getenv("FLOW_RESTORE_LIVE") == "1":
+        INDEX = "flowratio/live.json"
     revision = (snapshot if save else restore)(folder, PrivateStore(save))
     if save:
         import subprocess

@@ -64,7 +64,7 @@ def main(args):
     os.environ.update(WANDB_DISABLE_GIT="true", WANDB_CONSOLE="off")
     settings = dict(project=os.getenv("WANDB_PROJECT", "flowratio-flux"),
                     group=os.getenv("FLOW_GROUP", "flux-3500"), name=label,
-                    job_type=phase or task, dir=str(root), save_code=False,
+                    job_type=phase or task, dir=os.getenv('LIVE_STATE', str(root)), save_code=False,
                     config=dict(task=task, phase=phase, shard=shard,
                                 job_id=os.getenv("SLURM_JOB_ID"), effective_batch=8))
     try:
